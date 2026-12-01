@@ -1,6 +1,7 @@
 
 const fs = require('fs');
 const path = require('path');
+
 const Obfuscator = require('javascript-obfuscator');
 const parse5 = require('parse5');
 
@@ -17,6 +18,21 @@ const options = {
     selfDefending: false
 };
 
+// Files and folders excluded from deployment.
+const excluded = [
+    '.git',
+    '.vercel',
+    'node_modules',
+    'dist',
+    'indexcadangan.html',
+    'build.cjs',
+    'package.json',
+    'package-lock.json',
+    'yarn.lock',
+    'pnpm-lock.yaml'
+];
+
+// JavaScript obfuscation.
 function obfuscate(code, moduleMode = false) {
     return Obfuscator.obfuscate(code, {
         ...options,
@@ -24,26 +40,20 @@ function obfuscate(code, moduleMode = false) {
     }).getObfuscatedCode();
 }
 
+// Copy original files into dist.
 function copyFolder(source, destination) {
-    fs.mkdirSync(destination, { recursive: true });
+    fs.mkdirSync(destination, {
+        recursive: true
+    });
 
-    for (const item of fs.readdirSync(source, {
+    const items = fs.readdirSync(source, {
         withFileTypes: true
-    })) {
-        if ([
-            '.git',
-            '.vercel',
-            'node_modules',
-            'dist'
-        ].includes(item.name)) continue;
+    });
 
-        if ([
-            'build.cjs',
-            'package.json',
-            'package-lock.json',
-            'yarn.lock',
-            'pnpm-lock.yaml'
-        ].includes(item.name)) continue;
+    for (const item of items) {
+        if (excluded.includes(item.name)) {
+            continue;
+        }
 
         const from = path.join(source, item.name);
         const to = path.join(destination, item.name);
@@ -56,9 +66,12 @@ function copyFolder(source, destination) {
     }
 }
 
+// Process inline JavaScript in HTML.
 function processHTML(file) {
     const html = fs.readFileSync(file, 'utf8');
     const document = parse5.parse(html);
+
+    let count = 0;
 
     function visit(node) {
         if (node.tagName === 'script') {
@@ -73,10 +86,11 @@ function processHTML(file) {
             );
 
             const type = typeAttr
-                ? typeAttr.value.toLowerCase().split(';')[0].trim()
+                ? typeAttr.value.toLowerCase()
+                    .split(';')[0].trim()
                 : '';
 
-            const allowed = [
+            const allowedTypes = [
                 '',
                 'module',
                 'text/javascript',
@@ -85,7 +99,7 @@ function processHTML(file) {
                 'application/ecmascript'
             ];
 
-            if (!hasSrc && allowed.includes(type)) {
+            if (!hasSrc && allowedTypes.includes(type)) {
                 const textNode = node.childNodes.find(
                     child => child.nodeName === '#text'
                 );
@@ -96,13 +110,17 @@ function processHTML(file) {
                         type === 'module'
                     );
 
-                    console.log('[INLINE]', file);
+                    count++;
                 }
             }
         }
 
         for (const child of node.childNodes || []) {
             visit(child);
+        }
+
+        if (node.content) {
+            visit(node.content);
         }
     }
 
@@ -113,12 +131,19 @@ function processHTML(file) {
         parse5.serialize(document),
         'utf8'
     );
+
+    console.log(
+        `[HTML] ${path.relative(DIST, file)} | ${count} inline scripts`
+    );
 }
 
+// Process JavaScript and HTML files.
 function processFiles(directory) {
-    for (const item of fs.readdirSync(directory, {
+    const items = fs.readdirSync(directory, {
         withFileTypes: true
-    })) {
+    });
+
+    for (const item of items) {
         const file = path.join(directory, item.name);
 
         if (item.isDirectory()) {
@@ -126,17 +151,27 @@ function processFiles(directory) {
             continue;
         }
 
-        if (/\.js$/i.test(item.name)) {
+        if (/\.(js|mjs)$/i.test(item.name)) {
+            const code = fs.readFileSync(file, 'utf8');
+
+            const isModule = /\.mjs$/i.test(item.name);
+
             fs.writeFileSync(
                 file,
-                obfuscate(fs.readFileSync(file, 'utf8'))
+                obfuscate(code, isModule),
+                'utf8'
             );
 
-            console.log('[JS]', file);
+            console.log(
+                `[JS] ${path.relative(DIST, file)}`
+            );
+
+            continue;
         }
 
         if (/\.js\.map$/i.test(item.name)) {
             fs.unlinkSync(file);
+            continue;
         }
 
         if (/\.html?$/i.test(item.name)) {
@@ -145,11 +180,44 @@ function processFiles(directory) {
     }
 }
 
-console.log('Starting Nathan Auto Obfuscator...');
+// Main build process.
+function main() {
+    console.log('');
+    console.log('==============================');
+    console.log(' NATHAN AUTO OBFUSCATOR');
+    console.log('==============================');
 
-copyFolder(ROOT, DIST);
-processFiles(DIST);
+    if (!fs.existsSync(path.join(ROOT, 'index.html'))) {
+        throw new Error('index.html tidak ditemukan!');
+    }
 
-console.log('Obfuscation completed!');
-console.log('Deployment folder: dist');
-  
+    if (fs.existsSync(DIST)) {
+        fs.rmSync(DIST, {
+            recursive: true,
+            force: true
+        });
+    }
+
+    console.log('[1/3] Copying original files...');
+
+    copyFolder(ROOT, DIST);
+
+    console.log('[2/3] Obfuscating JavaScript...');
+
+    processFiles(DIST);
+
+    console.log('[3/3] Build completed!');
+
+    console.log('');
+    console.log('Original GitHub files: SAFE');
+    console.log('Excluded: indexcadangan.html');
+    console.log('Output directory: dist/');
+    console.log('==============================');
+}
+
+try {
+    main();
+} catch (error) {
+    console.error('BUILD FAILED:', error);
+    process.exit(1);
+}
